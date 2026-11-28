@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { LogOut, Wallet } from 'lucide-react';
+import { CloudUpload, LogOut, Wallet } from 'lucide-react';
+import { saveChatToGoogleDrive, autoSaveChatToGoogleDrive } from './utils/googleDrive';
 import { AgentsMatrixView } from './components/AgentsMatrixView';
 import { AutopsyEvolutionView } from './components/AutopsyEvolutionView';
 import { ConfigPanel } from './components/ConfigPanel';
@@ -84,7 +85,27 @@ export default function App() {
   const [killingAll, setKillingAll] = useState(false);
   const [closingContractId, setClosingContractId] = useState<number | null>(null);
   const [bannerNotice, setBannerNotice] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
+  const [savingDrive, setSavingDrive] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
+
+  const handleSaveToDrive = async () => {
+    setSavingDrive(true);
+    setBannerNotice(null);
+    try {
+      const res = await saveChatToGoogleDrive(warRoomLogs);
+      setBannerNotice({
+        type: 'info',
+        text: `Successfully saved full system build chat history to Google Drive as "${res.name}".`,
+      });
+    } catch (err) {
+      setBannerNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to save chat to Google Drive.',
+      });
+    } finally {
+      setSavingDrive(false);
+    }
+  };
 
   const loadFullState = useCallback(async () => {
     try {
@@ -114,6 +135,14 @@ export default function App() {
   useEffect(() => {
     loadFullState();
   }, [loadFullState]);
+
+  useEffect(() => {
+    if (warRoomLogs.length === 0) return;
+    const timer = setTimeout(() => {
+      autoSaveChatToGoogleDrive(warRoomLogs).catch(() => {});
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [warRoomLogs]);
 
   useEffect(() => {
     let alive = true;
@@ -437,6 +466,15 @@ export default function App() {
 
           {/* Zone 3 (ordered right on desktop, top-right on mobile) */}
           <div className="flex items-center gap-2 shrink-0 md:order-3">
+            <button
+              type="button"
+              disabled={savingDrive}
+              onClick={handleSaveToDrive}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded border border-slate-700 bg-[#0F1523] px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <CloudUpload className="h-3.5 w-3.5 text-amber-400" />
+              {savingDrive ? 'Saving...' : 'Save Build Chat to Drive'}
+            </button>
             {session.authorized ? (
               <button
                 type="button"

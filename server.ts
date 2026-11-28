@@ -18,6 +18,7 @@ import {
 import { buildPythonZipArchive, PYTHON_SYNDICATE_FILES } from './server/pythonExportBundle.js';
 import { computeDigitsMetrics, computeOptionsMetrics } from './server/quantEngine.js';
 import type { ContractEV } from './server/types.js';
+import { BUILD_CHAT_TRANSCRIPT } from './server/buildChatTranscript.js';
 import { WarRoomEngine } from './server/warRoomEngine.js';
 
 const PORT = 3000;
@@ -685,6 +686,10 @@ async function startServer(): Promise<void> {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', 'attachment; filename="deriv-40-agent-syndicate-python.zip"');
     res.send(zipBuffer);
+  });
+
+  app.get('/api/build-chat-transcript', (_req, res) => {
+    res.json({ transcript: BUILD_CHAT_TRANSCRIPT });
   });
 
   // Vite integration in dev / static dist in prod

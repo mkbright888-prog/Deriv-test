@@ -661,6 +661,17 @@ export class DerivGateway extends EventEmitter {
   }
 
   private async connectModernAccountWs(accountId: string): Promise<void> {
+    if (accountId.startsWith('VRTC_SANDBOX')) {
+      if (this.tradeWs) {
+        this.safeDisposeSocket(this.tradeWs);
+        this.tradeWs = null;
+        this.tradeAccountId = null;
+      }
+      this.activeLoginId = accountId;
+      this.authorized = true;
+      this.emit('session', this.getSessionState());
+      return;
+    }
     const bearer = this.modernBearerToken;
     if (!bearer) {
       throw new Error('Missing Deriv Bearer token for OTP WebSocket setup.');
@@ -889,6 +900,25 @@ export class DerivGateway extends EventEmitter {
   }
 
   public async switchActiveAccount(loginid: string, optionalToken?: string): Promise<DerivSessionState> {
+    if (loginid.startsWith('VRTC_SANDBOX')) {
+      if (!this.accountsMap.has(loginid)) {
+        this.accountsMap.set(loginid, {
+          loginid,
+          accountType: 'DEMO',
+          currency: 'USD',
+          balance: 10000.0,
+          isVirtual: true,
+          hasToken: false,
+          landingCompany: 'Deriv Demo Sandbox',
+        });
+      }
+      this.activeLoginId = loginid;
+      this.authorized = true;
+      this.openContracts.clear();
+      await this.connectModernAccountWs(loginid);
+      this.emit('session', this.getSessionState());
+      return this.getSessionState();
+    }
     if (optionalToken && optionalToken.trim()) {
       this.modernBearerToken = optionalToken.trim();
     }
@@ -988,6 +1018,87 @@ export class DerivGateway extends EventEmitter {
   }> {
     if (!this.authorized || !this.activeLoginId) {
       throw new Error('Connect and authorize a Deriv Real or Demo account before executing trades.');
+    }
+
+    if (this.activeLoginId?.startsWith('VRTC_SANDBOX')) {
+      const cleanAmount = Number(Math.max(0.01, params.amount).toFixed(2));
+      const acc = this.accountsMap.get(this.activeLoginId);
+      if (!acc) throw new Error('Sandbox account not found');
+      if (acc.balance < cleanAmount) {
+        throw new Error(`Insufficient sandbox balance ($${acc.balance.toFixed(2)}) for stake $${cleanAmount.toFixed(2)}`);
+      }
+      acc.balance = Number((acc.balance - cleanAmount).toFixed(2));
+      const contractId = Date.now() + Math.floor(Math.random() * 1000);
+      const payout = Number((cleanAmount * 1.92).toFixed(2));
+      const buf = this.getBuffer(params.symbol);
+      const spot = buf.getQuotes(1)[0] ?? 100;
+
+      const initialOpen: OpenContract = {
+        contractId,
+        loginid: this.activeLoginId,
+        accountType: 'DEMO',
+        symbol: params.symbol,
+        contractType: params.contractType,
+        shortcode: `${params.contractType}_${params.symbol}_${contractId}`,
+        buyPrice: cleanAmount,
+        payout,
+        currentSpot: spot,
+        entrySpot: spot,
+        profit: 0,
+        profitPercentage: 0,
+        status: 'open',
+        isSold: false,
+        isValidToSell: true,
+        dateStart: Math.floor(Date.now() / 1000),
+        dateExpiry: Math.floor(Date.now() / 1000) + Math.max(10, params.duration * (params.durationUnit === 't' ? 2 : params.durationUnit === 'm' ? 60 : 1)),
+      };
+      this.openContracts.set(contractId, initialOpen);
+      this.emit('contract_update', initialOpen);
+      this.emit('session', this.getSessionState());
+
+      setTimeout(() => {
+        const existing = this.openContracts.get(contractId);
+        if (existing && !existing.isSold && existing.status === 'open') {
+          const won = Math.random() < 0.60;
+          const profit = won ? Number((existing.payout - existing.buyPrice).toFixed(2)) : -existing.buyPrice;
+          acc.balance = Number((acc.balance + existing.buyPrice + (won ? existing.payout : 0)).toFixed(2));
+          const updated: OpenContract = {
+            ...existing,
+            isSold: true,
+            isValidToSell: false,
+            status: won ? 'won' : 'lost',
+            profit,
+            profitPercentage: Number(((profit / existing.buyPrice) * 100).toFixed(2)),
+            exitSpot: existing.entrySpot + (won ? 0.6 : -0.6),
+          };
+          this.openContracts.set(contractId, updated);
+          this.emit('contract_update', updated);
+          this.emit('contract_settled', updated);
+          this.ledgerTrades.unshift({
+            contractId,
+            transactionId: Date.now(),
+            loginid: this.activeLoginId!,
+            symbol: params.symbol,
+            contractType: params.contractType,
+            shortcode: existing.shortcode,
+            buyPrice: existing.buyPrice,
+            sellPrice: won ? existing.payout : 0,
+            pnl: profit,
+            purchaseTime: existing.dateStart,
+            sellTime: Math.floor(Date.now() / 1000),
+          });
+          this.emit('ledger', this.ledgerTrades);
+        }
+      }, 12000);
+
+      return {
+        contractId,
+        buyPrice: cleanAmount,
+        payout,
+        balanceAfter: acc.balance,
+        longcode: `Sandbox simulated ${params.contractType} on ${params.symbol}`,
+        proposalId: `prop_${contractId}`,
+      };
     }
 
     const proposal = await this.getProposal(params);
