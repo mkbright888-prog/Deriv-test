@@ -1,0 +1,6 @@
+{
+  "name": "Deriv 40-Agent Quant Syndicate",
+  "description": "Autonomous 40-agent quantitative trading terminal and War Room for Deriv Options, Multipliers, and Digits with live Real and Demo account execution, step-by-step loss autopsies, and Python 3.11+ codebase export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
