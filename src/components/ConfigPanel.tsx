@@ -327,6 +327,29 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
               {draft.autoSyncLedgerAfterTrade ? 'Enabled' : 'Disabled'}
             </label>
           </div>
+
+          <div className="flex flex-col justify-between">
+            <div>
+              <span className="mb-1.5 block text-xs font-medium text-slate-300">
+                Allow Auto-Pilot on Real Accounts
+              </span>
+              <p className="text-[11px] text-slate-400">
+                Off by default: Auto-Pilot only trades on Demo. Manual Execute and Consensus &amp; Trade still
+                work on Real.
+              </p>
+            </div>
+            <label className="mt-2 inline-flex min-h-[40px] cursor-pointer items-center gap-2 text-xs text-slate-200">
+              <input
+                type="checkbox"
+                checked={Boolean(draft.allowAutoPilotOnReal)}
+                onChange={(e) => updateField('allowAutoPilotOnReal', e.target.checked)}
+                className="h-4 w-4 accent-rose-500"
+              />
+              <span className={draft.allowAutoPilotOnReal ? 'text-rose-300' : ''}>
+                {draft.allowAutoPilotOnReal ? 'Enabled — Auto-Pilot can spend real money' : 'Locked (Demo only)'}
+              </span>
+            </label>
+          </div>
         </div>
       </section>
 
@@ -485,7 +508,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
               <option value="false">Strict Static Configs Only</option>
             </select>
             <p className="mt-1 text-[11px] text-slate-500">
-              When Auto-Pilot is armed, agents bypass static durations, desk lock & Section 4 quant hurdles to maximize wins while enforcing Stake & Quorum.
+              When Auto-Pilot is armed, agents bypass static durations, desk lock & Section 4 quant hurdles to maximize wins while enforcing Stake, Quorum & the EV floor.
             </p>
           </div>
 
@@ -527,7 +550,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
               className={inputClass}
               onCommit={(v) => updateField('minExpectedValuePct', v)}
             />
-            <p className="mt-1 text-[11px] text-slate-500">Candidate contract must beat this net EV%.</p>
+            <p className="mt-1 text-[11px] text-slate-500">Contract must beat this net EV% using Deriv's live payout. Applies to Auto-Pilot too. On Deriv's random indices true EV is about -1.5% to -11%, so a floor near 0 means few or no trades.</p>
           </div>
 
           <div>
