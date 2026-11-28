@@ -18,6 +18,8 @@ import { getExternalMacroIntel } from './externalIntel.js';
 import { routeJsonPrompt, setLLMRouterConfig } from './llmRouter.js';
 import {
   buildAutonomousCandidates,
+  calibrateContract,
+  evidenceTicksFor,
   computeDigitsMetrics,
   computeOptionsMetrics,
 } from './quantEngine.js';
@@ -285,7 +287,7 @@ export class WarRoomEngine {
           approval = ev > 0;
           confidence = approval ? Math.min(94, 75 + ev * 2.2) : 45;
           reasoning = `Options surface: ${candidate.label}, VolRegime=${options.volatilityRegime}, ATR=${options.atr14}.`;
-          banterLine = `${candidate.label} clocks ${candidate.estimatedWinProb}% Black-Scholes/first-passage odds.`;
+          banterLine = `${candidate.label} prices at ${candidate.estimatedWinProb}% calibrated win odds vs ${candidate.impliedPayoutRatio}x payout (${candidate.payoutSource === 'LIVE' ? 'live quote' : 'estimated'}).`;
         } else {
           approval = ev > 0.8;
           confidence = approval ? 74 : 52;
@@ -510,6 +512,8 @@ export class WarRoomEngine {
   public async runWarRoomCycle(options?: {
     symbol?: string;
     executeIfApproved?: boolean;
+    /** 'AUTO' when fired by the Auto-Pilot loop; manual War Room button presses are 'MANUAL'. */
+    source?: 'AUTO' | 'MANUAL';
   }): Promise<ConsensusResult> {
     if (this.cycleInProgress) {
       throw new Error('A 40-Agent War Room cycle is already executing.');
@@ -642,20 +646,10 @@ export class WarRoomEngine {
               barrier: entry.candidate.barrier,
             });
             if (prop.askPrice > 0 && prop.payout > 0) {
+              // Always price EV off Deriv's real quoted payout with the calibrated (true-odds) win probability.
               const actualRatio = prop.payout / prop.askPrice;
-              const marketFairProbPct = Math.min(95, (1 / actualRatio) * 96);
-              // Anchor win prob to market-implied fair odds when Deriv payout diverges sharply (prevents lottery payout distortions)
-              if (actualRatio > 2.35 || Math.abs(entry.candidate.estimatedWinProb - marketFairProbPct) > 14) {
-                const rawModelDiff = entry.candidate.estimatedWinProb - marketFairProbPct;
-                const boundedTilt = Math.max(-2.5, Math.min(2.5, rawModelDiff * 0.15));
-                entry.candidate.estimatedWinProb = Number(
-                  Math.max(5, Math.min(96, marketFairProbPct + boundedTilt)).toFixed(2)
-                );
-              }
-              entry.candidate.impliedPayoutRatio = Number(actualRatio.toFixed(3));
-              entry.candidate.expectedValuePct = Number(
-                (((entry.candidate.estimatedWinProb / 100) * actualRatio - 1) * 100).toFixed(2)
-              );
+              const evidence = evidenceTicksFor(entry.candidate, Math.min(200, entry.digits.sampleSize));
+              entry.candidate = calibrateContract(entry.candidate, evidence, actualRatio);
             }
             const priorityScore = this.computeCandidatePriorityScore(
               entry.symbol,
@@ -863,11 +857,25 @@ Return JSON with:
       const weightedConfidence =
         totalWeight > 0 ? Number(((weightedApproved / totalWeight) * 100).toFixed(1)) : 0;
 
-      const effectiveEvGate = autonomousActive ? -0.25 : this.riskConfig.minExpectedValuePct;
+      // The EV floor is a capital rule: Auto-Pilot uses the same configured floor as manual mode.
+      const effectiveEvGate = this.riskConfig.minExpectedValuePct;
+      // Only trade on a payout Deriv actually quoted for this contract (never on an assumed payout).
+      const payoutVerified = bestCandidate.payoutSource === 'LIVE';
+      const evClears = bestCandidate.expectedValuePct >= effectiveEvGate;
+      const gateReasons: string[] = [];
+      if (!payoutVerified) {
+        gateReasons.push('No live Deriv payout quote for this contract, so its EV cannot be verified.');
+      }
+      if (!evClears) {
+        gateReasons.push(
+          `Expected value ${bestCandidate.expectedValuePct}% (win odds ${bestCandidate.estimatedWinProb}% x payout ${bestCandidate.impliedPayoutRatio}x) is below the ${effectiveEvGate}% floor.`
+        );
+      }
       const approved =
         vetoReasons.length === 0 &&
         weightedConfidence >= this.riskConfig.consensusThresholdPct &&
-        bestCandidate.expectedValuePct >= effectiveEvGate;
+        payoutVerified &&
+        evClears;
 
       const now = Date.now();
       const debate: DebateMessage[] = [];
@@ -943,7 +951,7 @@ Return JSON with:
         tone: vetoReasons.length > 0 ? 'VETO' : 'MATH',
         message: approved
           ? `APPROVED (${weightedConfidence}% weighted >= ${this.riskConfig.consensusThresholdPct}% threshold). Target: ${symbol} ${bestCandidate.label} ($${stake.toFixed(2)}). ${llmDebate.consensusSummary}`
-          : `REJECTED (${weightedConfidence}% weighted${vetoReasons.length > 0 ? ` · ${vetoReasons.length} hard veto(s)` : ''}). ${vetoReasons[0] ?? llmDebate.consensusSummary}`,
+          : `REJECTED (${weightedConfidence}% weighted${vetoReasons.length > 0 ? ` · ${vetoReasons.length} hard veto(s)` : ''}). ${vetoReasons[0] ?? gateReasons[0] ?? llmDebate.consensusSummary}`,
       });
 
       // Execute directly on the user's selected Deriv account (Demo or Real) via DerivGateway
@@ -956,6 +964,13 @@ Return JSON with:
         const activeAcc = session.accounts.find((a) => a.loginid === session.activeLoginId);
         if (!session.authorized || !session.activeLoginId) {
           executionError = 'Consensus approved, awaiting Deriv Real/Demo account login to fire buy order.';
+        } else if (
+          options?.source === 'AUTO' &&
+          activeAcc?.accountType === 'REAL' &&
+          !this.riskConfig.allowAutoPilotOnReal
+        ) {
+          executionError =
+            'Auto-Pilot is locked on Real accounts. Switch to a Demo account, or enable "Allow Auto-Pilot on Real Accounts" in Config (Section 1).';
         } else if (this.riskConfig.accountSafetyMode === 'DEMO_ONLY' && activeAcc?.accountType === 'REAL') {
           executionError = `Execution blocked by Config Panel (Account Safety = DEMO_ONLY). Switch to a Demo account or set Account Safety to ALLOW_SELECTED.`;
         } else {

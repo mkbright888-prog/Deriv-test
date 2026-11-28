@@ -120,7 +120,7 @@ async function startServer(): Promise<void> {
     if (Date.now() - lastAutoRun < intervalMs) return;
     lastAutoRun = Date.now();
     warRoom
-      .runWarRoomCycle({ executeIfApproved: true })
+      .runWarRoomCycle({ executeIfApproved: true, source: 'AUTO' })
       .catch((err) => {
         broadcast('war_room_log', {
           id: `auto_err_${Date.now()}`,
@@ -352,7 +352,7 @@ async function startServer(): Promise<void> {
     </div>
     <script>
       if (window.opener) {
-        window.opener.postMessage({ type: 'DERIV_OAUTH_SUCCESS' }, '*');
+        window.opener.postMessage({ type: 'DERIV_OAUTH_SUCCESS' }, window.location.origin);
         window.close();
       } else {
         window.location.href = '/';
@@ -391,7 +391,7 @@ async function startServer(): Promise<void> {
     </div>
     <script>
       if (window.opener) {
-        window.opener.postMessage({ type: 'DERIV_OAUTH_SUCCESS' }, '*');
+        window.opener.postMessage({ type: 'DERIV_OAUTH_SUCCESS' }, window.location.origin);
         window.close();
       } else {
         window.location.href = '/';
@@ -410,7 +410,7 @@ async function startServer(): Promise<void> {
     </div>
     <script>
       if (window.opener) {
-        window.opener.postMessage({ type: 'DERIV_OAUTH_ERROR', error: ${JSON.stringify(msg)} }, '*');
+        window.opener.postMessage({ type: 'DERIV_OAUTH_ERROR', error: ${JSON.stringify(msg)} }, window.location.origin);
       }
     </script>
   </body>

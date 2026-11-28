@@ -256,6 +256,11 @@ export const QuantTelemetryPanel: React.FC<QuantTelemetryPanelProps> = ({
             <p className="text-xs text-slate-400">
               Live ranking across Squad 6 (Digits) and Squad 7 (Options & Multipliers). Execute directly or let the War Room fire on consensus.
             </p>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Win odds are calibrated toward each contract&apos;s true odds on Deriv&apos;s random indices; short-term
+              patterns only move them slightly. &quot;Est.&quot; payouts are typical values; the War Room only trades on a
+              payout Deriv quotes live.
+            </p>
           </div>
           <span className="font-mono text-xs tabular-nums text-slate-400">
             Default Stake: ${stakeUsd.toFixed(2)}
@@ -288,9 +293,15 @@ export const QuantTelemetryPanel: React.FC<QuantTelemetryPanelProps> = ({
                     <td className="py-2.5 px-2 font-mono text-slate-300">{c.category}</td>
                     <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-200">
                       {c.estimatedWinProb.toFixed(1)}%
+                      {c.baseWinProb !== undefined && (
+                        <div className="text-[10px] font-normal text-slate-500">fair {c.baseWinProb}%</div>
+                      )}
                     </td>
                     <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-200">
                       {c.impliedPayoutRatio.toFixed(2)}x
+                      <div className="text-[10px] font-normal text-slate-500">
+                        {c.payoutSource === 'LIVE' ? 'live' : 'est.'}
+                      </div>
                     </td>
                     <td className="py-2.5 px-2 text-right font-mono tabular-nums">
                       <span

@@ -24,11 +24,13 @@ export const DerivAuthModal: React.FC<DerivAuthModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oauthRedirectUri, setOauthRedirectUri] = useState('');
+  const [oauthSlow, setOauthSlow] = useState(false);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const popupRef = useRef<Window | null>(null);
 
   const stopOAuthPolling = () => {
+    setOauthSlow(false);
     if (pollTimerRef.current) {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -65,7 +67,8 @@ export const DerivAuthModal: React.FC<DerivAuthModalProps> = ({
 
   useEffect(() => {
     const handleMsg = (event: MessageEvent) => {
-      if (!event.origin.endsWith('.run.app') && !event.origin.includes('localhost')) {
+      // The callback page is served by this app, so only trust messages from our own origin.
+      if (event.origin !== window.location.origin) {
         return;
       }
       if (event.data?.type === 'DERIV_OAUTH_SUCCESS') {
@@ -196,6 +199,10 @@ export const DerivAuthModal: React.FC<DerivAuthModalProps> = ({
           return;
         }
 
+        if (Date.now() - startedAt > 20_000) {
+          setOauthSlow(true);
+        }
+
         if (Date.now() - startedAt > 90_000) {
           stopOAuthPolling();
           setLoading(false);
@@ -318,6 +325,12 @@ export const DerivAuthModal: React.FC<DerivAuthModalProps> = ({
                       placeholder="e.g. your alphanumeric App ID from developers.deriv.com"
                       className="w-full rounded border border-slate-700 bg-[#0A0E17] px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
                     />
+                    {(appIdInput.trim() === '' || appIdInput.trim() === '1089') && (
+                      <p className="mt-1.5 text-[11px] text-amber-300/90">
+                        1089 is Deriv&apos;s old public test ID. A token made on developers.deriv.com usually needs the
+                        App ID shown beside it there; if sign-in is rejected, paste that App ID here.
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-slate-300">
@@ -390,6 +403,14 @@ export const DerivAuthModal: React.FC<DerivAuthModalProps> = ({
                   Add this exact callback URL in your OAuth App settings on developers.deriv.com. OAuth automatically authorizes all linked Real and Demo accounts.
                 </p>
               </div>
+
+              {loading && oauthSlow && (
+                <div className="rounded border border-amber-500/40 bg-amber-950/30 p-3 text-[11px] leading-relaxed text-amber-100">
+                  Still waiting for Deriv. Check the Deriv sign-in window: if it shows an error, the Redirect URI
+                  above is not registered for this App ID, or the App ID is wrong. If you closed it, press Cancel
+                  and use Token Login instead, which does not need a Redirect URI.
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button

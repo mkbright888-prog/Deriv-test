@@ -7,7 +7,7 @@ import type {
   OpenContract,
   TickPoint,
 } from './types.js';
-import { pipSizeToDecimals, SymbolRingBuffer } from './quantEngine.js';
+import { extractLastDigitExact, pipSizeToDecimals, SymbolRingBuffer } from './quantEngine.js';
 
 interface PendingRequest {
   resolve: (data: Record<string, unknown>) => void;
@@ -632,15 +632,15 @@ export class DerivGateway extends EventEmitter {
     try {
       json = JSON.parse(text) as Record<string, unknown>;
     } catch {
-      throw new Error(`Deriv REST returned non-JSON (${resp.status})`);
+      throw new Error(describeDerivAuthFailure(resp.status, text));
     }
     if (!resp.ok) {
       const errs = json.errors as Array<{ message?: string; code?: string }> | undefined;
       const errMsg =
         errs?.[0]?.message ??
         (typeof json.error_description === 'string' ? json.error_description : null) ??
-        `Deriv REST error ${resp.status}`;
-      throw new Error(errMsg);
+        text;
+      throw new Error(describeDerivAuthFailure(resp.status, errMsg));
     }
 
     const rows = (json.data as Array<Record<string, unknown>>) ?? [];
@@ -987,10 +987,11 @@ export class DerivGateway extends EventEmitter {
       payload.barrier = params.barrier;
     }
 
-    const resp =
-      this.authorized && this.activeLoginId
-        ? await this.sendTradeRequest(payload, this.requestTimeoutMs)
-        : await this.sendPublicRequest(payload, this.requestTimeoutMs);
+    const useTradeStream =
+      this.authorized && this.activeLoginId && !this.activeLoginId.startsWith('VRTC_SANDBOX');
+    const resp = useTradeStream
+      ? await this.sendTradeRequest(payload, this.requestTimeoutMs)
+      : await this.sendPublicRequest(payload, this.requestTimeoutMs);
     const p = resp.proposal as Record<string, unknown>;
     return {
       id: String(p.id),
@@ -999,6 +1000,171 @@ export class DerivGateway extends EventEmitter {
       spot: Number(p.spot ?? 0),
       longcode: String(p.longcode ?? ''),
     };
+  }
+
+  /**
+   * Demo sandbox purchase. Uses Deriv's real quoted payout (public proposal) and settles the
+   * contract against Deriv's real tick history for that symbol, applying Deriv's contract rules.
+   * No random numbers: sandbox results are what the same trade would have done on Deriv.
+   */
+  private async buySandboxContract(params: {
+    symbol: string;
+    contractType: string;
+    amount: number;
+    duration: number;
+    durationUnit: 't' | 's' | 'm';
+    barrier?: string;
+  }): Promise<{
+    contractId: number;
+    buyPrice: number;
+    payout: number;
+    balanceAfter: number;
+    longcode: string;
+    proposalId: string;
+  }> {
+    const loginid = this.activeLoginId!;
+    const acc = this.accountsMap.get(loginid);
+    if (!acc) throw new Error('Sandbox account not found');
+    if (params.contractType === 'MULTUP' || params.contractType === 'MULTDOWN') {
+      throw new Error('Multipliers have no fixed expiry and are not supported in the demo sandbox.');
+    }
+    const cleanAmount = Number(Math.max(0.01, params.amount).toFixed(2));
+    if (acc.balance < cleanAmount) {
+      throw new Error(`Insufficient sandbox balance ($${acc.balance.toFixed(2)}) for stake $${cleanAmount.toFixed(2)}`);
+    }
+
+    // Real Deriv price for this exact contract (fails loudly rather than inventing a payout)
+    const prop = await this.getProposal({ ...params, amount: cleanAmount });
+    const payout = Number(prop.payout.toFixed(2));
+    const purchaseEpoch = Math.floor(Date.now() / 1000);
+
+    acc.balance = Number((acc.balance - cleanAmount).toFixed(2));
+    const contractId = Date.now() * 10 + Math.floor(Math.random() * 10);
+    const buf = this.getBuffer(params.symbol);
+    const spot = prop.spot || buf.getQuotes(1)[0] || 0;
+    const durationSec =
+      params.durationUnit === 't'
+        ? params.duration * 2
+        : params.durationUnit === 'm'
+          ? params.duration * 60
+          : params.duration;
+
+    const initialOpen: OpenContract = {
+      contractId,
+      loginid,
+      accountType: 'DEMO',
+      symbol: params.symbol,
+      contractType: params.contractType,
+      shortcode: `${params.contractType}_${params.symbol}_${contractId}`,
+      buyPrice: cleanAmount,
+      payout,
+      currentSpot: spot,
+      entrySpot: spot,
+      profit: 0,
+      profitPercentage: 0,
+      status: 'open',
+      isSold: false,
+      isValidToSell: false,
+      dateStart: purchaseEpoch,
+      dateExpiry: purchaseEpoch + Math.max(2, durationSec),
+    };
+    this.openContracts.set(contractId, initialOpen);
+    this.emit('contract_update', initialOpen);
+    this.emit('session', this.getSessionState());
+
+    void this.settleSandboxContract(contractId, params, purchaseEpoch, durationSec);
+
+    return {
+      contractId,
+      buyPrice: cleanAmount,
+      payout,
+      balanceAfter: acc.balance,
+      longcode: prop.longcode || `Sandbox ${params.contractType} on ${params.symbol}`,
+      proposalId: prop.id,
+    };
+  }
+
+  private async settleSandboxContract(
+    contractId: number,
+    params: { symbol: string; contractType: string; duration: number; durationUnit: 't' | 's' | 'm'; barrier?: string },
+    purchaseEpoch: number,
+    durationSec: number
+  ): Promise<void> {
+    const deadline = Date.now() + Math.max(60_000, durationSec * 1000 * 4);
+    let waitMs = Math.max(2000, durationSec * 1000 + 1500);
+
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, waitMs));
+      waitMs = 2000;
+      const existing = this.openContracts.get(contractId);
+      if (!existing || existing.isSold) return;
+
+      let prices: number[] = [];
+      let times: number[] = [];
+      let pipDecimals = this.getBuffer(params.symbol).pipDecimals;
+      try {
+        const resp = await this.sendPublicRequest(
+          { ticks_history: params.symbol, start: purchaseEpoch - 1, end: 'latest', style: 'ticks', count: 5000 },
+          8000
+        );
+        const hist = resp.history as { prices?: number[]; times?: number[] } | undefined;
+        prices = (hist?.prices ?? []).map(Number);
+        times = (hist?.times ?? []).map(Number);
+        if (typeof resp.pip_size === 'number') pipDecimals = resp.pip_size;
+      } catch {
+        continue;
+      }
+
+      const outcome = evaluateSandboxOutcome(params, prices, times, purchaseEpoch, pipDecimals);
+      if (!outcome) continue; // not enough ticks yet
+
+      const acc = this.accountsMap.get(existing.loginid);
+      const won = outcome.won;
+      const profit = won ? Number((existing.payout - existing.buyPrice).toFixed(2)) : -existing.buyPrice;
+      // The payout already includes the returned stake, so a win credits the payout only.
+      if (acc && won) acc.balance = Number((acc.balance + existing.payout).toFixed(2));
+
+      const updated: OpenContract = {
+        ...existing,
+        isSold: true,
+        isValidToSell: false,
+        status: won ? 'won' : 'lost',
+        profit,
+        profitPercentage: Number(((profit / existing.buyPrice) * 100).toFixed(2)),
+        entrySpot: outcome.entrySpot,
+        currentSpot: outcome.exitSpot,
+        exitSpot: outcome.exitSpot,
+      };
+      this.openContracts.set(contractId, updated);
+      this.emit('contract_update', updated);
+      this.emit('contract_settled', updated);
+      this.ledgerTrades.unshift({
+        contractId,
+        transactionId: Date.now(),
+        loginid: existing.loginid,
+        symbol: params.symbol,
+        contractType: params.contractType,
+        shortcode: existing.shortcode,
+        buyPrice: existing.buyPrice,
+        sellPrice: won ? existing.payout : 0,
+        pnl: profit,
+        purchaseTime: existing.dateStart,
+        sellTime: Math.floor(Date.now() / 1000),
+      });
+      this.emit('ledger', this.ledgerTrades);
+      this.emit('session', this.getSessionState());
+      return;
+    }
+
+    // Could not obtain ticks: void the contract and refund the stake rather than invent a result.
+    const existing = this.openContracts.get(contractId);
+    if (existing && !existing.isSold) {
+      const acc = this.accountsMap.get(existing.loginid);
+      if (acc) acc.balance = Number((acc.balance + existing.buyPrice).toFixed(2));
+      this.openContracts.delete(contractId);
+      this.emit('contract_update', { ...existing, isSold: true, status: 'sold', profit: 0 });
+      this.emit('session', this.getSessionState());
+    }
   }
 
   public async buyContract(params: {
@@ -1021,84 +1187,7 @@ export class DerivGateway extends EventEmitter {
     }
 
     if (this.activeLoginId?.startsWith('VRTC_SANDBOX')) {
-      const cleanAmount = Number(Math.max(0.01, params.amount).toFixed(2));
-      const acc = this.accountsMap.get(this.activeLoginId);
-      if (!acc) throw new Error('Sandbox account not found');
-      if (acc.balance < cleanAmount) {
-        throw new Error(`Insufficient sandbox balance ($${acc.balance.toFixed(2)}) for stake $${cleanAmount.toFixed(2)}`);
-      }
-      acc.balance = Number((acc.balance - cleanAmount).toFixed(2));
-      const contractId = Date.now() + Math.floor(Math.random() * 1000);
-      const payout = Number((cleanAmount * 1.92).toFixed(2));
-      const buf = this.getBuffer(params.symbol);
-      const spot = buf.getQuotes(1)[0] ?? 100;
-
-      const initialOpen: OpenContract = {
-        contractId,
-        loginid: this.activeLoginId,
-        accountType: 'DEMO',
-        symbol: params.symbol,
-        contractType: params.contractType,
-        shortcode: `${params.contractType}_${params.symbol}_${contractId}`,
-        buyPrice: cleanAmount,
-        payout,
-        currentSpot: spot,
-        entrySpot: spot,
-        profit: 0,
-        profitPercentage: 0,
-        status: 'open',
-        isSold: false,
-        isValidToSell: true,
-        dateStart: Math.floor(Date.now() / 1000),
-        dateExpiry: Math.floor(Date.now() / 1000) + Math.max(10, params.duration * (params.durationUnit === 't' ? 2 : params.durationUnit === 'm' ? 60 : 1)),
-      };
-      this.openContracts.set(contractId, initialOpen);
-      this.emit('contract_update', initialOpen);
-      this.emit('session', this.getSessionState());
-
-      setTimeout(() => {
-        const existing = this.openContracts.get(contractId);
-        if (existing && !existing.isSold && existing.status === 'open') {
-          const won = Math.random() < 0.60;
-          const profit = won ? Number((existing.payout - existing.buyPrice).toFixed(2)) : -existing.buyPrice;
-          acc.balance = Number((acc.balance + existing.buyPrice + (won ? existing.payout : 0)).toFixed(2));
-          const updated: OpenContract = {
-            ...existing,
-            isSold: true,
-            isValidToSell: false,
-            status: won ? 'won' : 'lost',
-            profit,
-            profitPercentage: Number(((profit / existing.buyPrice) * 100).toFixed(2)),
-            exitSpot: existing.entrySpot + (won ? 0.6 : -0.6),
-          };
-          this.openContracts.set(contractId, updated);
-          this.emit('contract_update', updated);
-          this.emit('contract_settled', updated);
-          this.ledgerTrades.unshift({
-            contractId,
-            transactionId: Date.now(),
-            loginid: this.activeLoginId!,
-            symbol: params.symbol,
-            contractType: params.contractType,
-            shortcode: existing.shortcode,
-            buyPrice: existing.buyPrice,
-            sellPrice: won ? existing.payout : 0,
-            pnl: profit,
-            purchaseTime: existing.dateStart,
-            sellTime: Math.floor(Date.now() / 1000),
-          });
-          this.emit('ledger', this.ledgerTrades);
-        }
-      }, 12000);
-
-      return {
-        contractId,
-        buyPrice: cleanAmount,
-        payout,
-        balanceAfter: acc.balance,
-        longcode: `Sandbox simulated ${params.contractType} on ${params.symbol}`,
-        proposalId: `prop_${contractId}`,
-      };
+      return this.buySandboxContract(params);
     }
 
     const proposal = await this.getProposal(params);
@@ -1423,4 +1512,94 @@ export class DerivGateway extends EventEmitter {
     this.emit('session', state);
     return state;
   }
+}
+
+/**
+ * Applies Deriv's contract rules to real tick history.
+ * Entry spot = first tick after purchase. Tick contracts expire on the Nth tick after entry;
+ * time contracts expire on the last tick at or before purchase + duration.
+ */
+export function evaluateSandboxOutcome(
+  params: { contractType: string; duration: number; durationUnit: 't' | 's' | 'm'; barrier?: string },
+  prices: number[],
+  times: number[],
+  purchaseEpoch: number,
+  pipDecimals: number
+): { won: boolean; entrySpot: number; exitSpot: number } | null {
+  const entryIdx = times.findIndex((t) => t > purchaseEpoch);
+  if (entryIdx < 0) return null;
+  let exitIdx: number;
+  if (params.durationUnit === 't') {
+    exitIdx = entryIdx + params.duration;
+    if (exitIdx >= prices.length) return null;
+  } else {
+    const expiry = purchaseEpoch + (params.durationUnit === 'm' ? params.duration * 60 : params.duration);
+    if (times[times.length - 1] < expiry) return null;
+    exitIdx = -1;
+    for (let i = entryIdx; i < times.length && times[i] <= expiry; i++) exitIdx = i;
+    if (exitIdx < 0) return null;
+  }
+  const entrySpot = prices[entryIdx];
+  const exitSpot = prices[exitIdx];
+  const b = params.barrier !== undefined && params.barrier !== '' ? Number(params.barrier) : NaN;
+  const lastDigit = extractLastDigitExact(exitSpot, pipDecimals).lastDigit;
+
+  let won: boolean;
+  switch (params.contractType) {
+    case 'CALL':
+      won = exitSpot > entrySpot;
+      break;
+    case 'PUT':
+      won = exitSpot < entrySpot;
+      break;
+    case 'DIGITMATCH':
+      won = lastDigit === b;
+      break;
+    case 'DIGITDIFF':
+      won = lastDigit !== b;
+      break;
+    case 'DIGITOVER':
+      won = lastDigit > b;
+      break;
+    case 'DIGITUNDER':
+      won = lastDigit < b;
+      break;
+    case 'DIGITEVEN':
+      won = lastDigit % 2 === 0;
+      break;
+    case 'DIGITODD':
+      won = lastDigit % 2 === 1;
+      break;
+    case 'ONETOUCH':
+    case 'NOTOUCH': {
+      const level = entrySpot + (Number.isFinite(b) ? b : 0);
+      let touched = false;
+      for (let i = entryIdx + 1; i <= exitIdx; i++) {
+        if ((b >= 0 && prices[i] >= level) || (b < 0 && prices[i] <= level)) {
+          touched = true;
+          break;
+        }
+      }
+      won = params.contractType === 'ONETOUCH' ? touched : !touched;
+      break;
+    }
+    default:
+      won = false;
+  }
+  return { won, entrySpot, exitSpot };
+}
+
+/** Turns a Deriv account-API failure into a message that says what the user should change. */
+export function describeDerivAuthFailure(status: number, detail: string): string {
+  const clean = String(detail ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (status === 401 || status === 403) {
+    return (
+      `Deriv rejected this token (${status}${clean ? `: ${clean}` : ''}). ` +
+      'Create a Personal Access Token at developers.deriv.com with Read and Trade scopes, paste it in full, ' +
+      'and enter the App ID shown next to it on that page (not 1089).'
+    );
+  }
+  if (status === 429) return 'Deriv is rate-limiting sign-in attempts. Wait a minute and try again.';
+  if (status >= 500) return `Deriv's account service is unavailable right now (${status}). Try again shortly.`;
+  return `Deriv sign-in failed (${status})${clean ? `: ${clean}` : ''}.`;
 }

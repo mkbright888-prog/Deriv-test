@@ -52,6 +52,12 @@ export interface ContractEV {
   impliedPayoutRatio: number;
   expectedValuePct: number;
   edgeSummary: string;
+  /** 'LIVE' = payout ratio quoted by Deriv's proposal API; 'ESTIMATED' = typical payout, not yet verified. */
+  payoutSource?: 'LIVE' | 'ESTIMATED';
+  /** Raw win probability (%) from the pattern model before calibration toward the contract's true odds. */
+  modelWinProb?: number;
+  /** Theoretical win probability (%) for this contract on a fair random index (e.g. 50 for Rise/Fall, 10 for Match). */
+  baseWinProb?: number;
 }
 
 export interface DigitsMetrics {
@@ -245,6 +251,8 @@ export interface RiskConfig {
   accountSafetyMode: 'ALLOW_SELECTED' | 'DEMO_ONLY';
   proposalTimeoutMs: number;
   autoSyncLedgerAfterTrade: boolean;
+  /** When false (default), the Auto-Pilot loop will not place trades on a REAL account. */
+  allowAutoPilotOnReal: boolean;
 
   // 2. Position Sizing & Capital Risk (Agents 16, 17, 18)
   baseStakeUsd: number;
@@ -303,6 +311,7 @@ export const DEFAULT_RISK_CONFIG: RiskConfig = {
   accountSafetyMode: 'ALLOW_SELECTED',
   proposalTimeoutMs: 10000,
   autoSyncLedgerAfterTrade: true,
+  allowAutoPilotOnReal: false,
 
   baseStakeUsd: 2.0,
   maxStakeUsd: 50.0,
