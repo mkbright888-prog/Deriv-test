@@ -67,10 +67,10 @@ export const ExecutionLedgerPanel: React.FC<ExecutionLedgerPanelProps> = ({
                 {openContracts
                   .filter((c) => c.isSold)
                   .slice(0, 8)
-                  .map((c) => {
+                  .map((c, idx) => {
                   const won = c.profit >= 0;
                   return (
-                    <tr key={c.contractId} className="hover:bg-slate-800/30">
+                    <tr key={`${c.contractId}_${idx}`} className="hover:bg-slate-800/30">
                       <td className="px-3 py-2 text-slate-300">#{c.contractId}</td>
                       <td className="px-2 py-2 font-sans text-slate-200">
                         <span className="font-semibold">{c.symbol}</span> · {c.contractType}

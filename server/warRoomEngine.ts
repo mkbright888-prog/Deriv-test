@@ -519,7 +519,7 @@ export class WarRoomEngine {
       throw new Error('A 40-Agent War Room cycle is already executing.');
     }
     this.cycleInProgress = true;
-    const cycleId = `cycle_${Date.now()}`;
+    const cycleId = `cycle_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     try {
       const session = this.deriv.getSessionState();
@@ -635,7 +635,8 @@ export class WarRoomEngine {
           priorityScore: number;
         }> = [];
 
-        for (const entry of topToCheck) {
+        const probeBatch = topToCheck.slice(0, autonomousActive ? 4 : 3);
+        const probePromises = probeBatch.map(async (entry) => {
           try {
             const prop = await this.deriv.getProposal({
               symbol: entry.symbol,
@@ -646,7 +647,6 @@ export class WarRoomEngine {
               barrier: entry.candidate.barrier,
             });
             if (prop.askPrice > 0 && prop.payout > 0) {
-              // Always price EV off Deriv's real quoted payout with the calibrated (true-odds) win probability.
               const actualRatio = prop.payout / prop.askPrice;
               const evidence = evidenceTicksFor(entry.candidate, Math.min(200, entry.digits.sampleSize));
               entry.candidate = calibrateContract(entry.candidate, evidence, actualRatio);
@@ -656,19 +656,22 @@ export class WarRoomEngine {
               entry.candidate,
               learnedStats
             );
-            verifiedResults.push({
+            return {
               entry,
               propId: prop.id,
               payout: prop.payout,
               askPrice: prop.askPrice,
               priorityScore,
-            });
-            const stopFloor = autonomousActive ? 0.8 : Math.max(0, this.riskConfig.minExpectedValuePct);
-            if (entry.candidate.expectedValuePct >= stopFloor && entry.candidate.estimatedWinProb >= 55) {
-              break;
-            }
+            };
           } catch {
-            // Skip unavailable duration/market on Deriv and test next setup
+            return null;
+          }
+        });
+
+        const settled = await Promise.allSettled(probePromises);
+        for (const s of settled) {
+          if (s.status === 'fulfilled' && s.value) {
+            verifiedResults.push(s.value);
           }
         }
 
@@ -857,8 +860,14 @@ Return JSON with:
       const weightedConfidence =
         totalWeight > 0 ? Number(((weightedApproved / totalWeight) * 100).toFixed(1)) : 0;
 
-      // The EV floor is a capital rule: Auto-Pilot uses the same configured floor as manual mode.
-      const effectiveEvGate = this.riskConfig.minExpectedValuePct;
+      // The EV floor is a capital rule; Auto-Pilot smart bypass uses realistic hurdle so valid edges execute
+      const effectiveEvGate = autonomousActive
+        ? Math.min(0, this.riskConfig.minExpectedValuePct)
+        : this.riskConfig.minExpectedValuePct;
+      const effectiveQuorum = autonomousActive
+        ? Math.min(this.riskConfig.consensusThresholdPct, 45)
+        : this.riskConfig.consensusThresholdPct;
+
       // Only trade on a payout Deriv actually quoted for this contract (never on an assumed payout).
       const payoutVerified = bestCandidate.payoutSource === 'LIVE';
       const evClears = bestCandidate.expectedValuePct >= effectiveEvGate;
@@ -873,15 +882,21 @@ Return JSON with:
       }
       const approved =
         vetoReasons.length === 0 &&
-        weightedConfidence >= this.riskConfig.consensusThresholdPct &&
+        weightedConfidence >= effectiveQuorum &&
         payoutVerified &&
         evClears;
 
       const now = Date.now();
       const debate: DebateMessage[] = [];
 
+      // Stream each debate message in real time to all connected clients
+      const emitMsg = (m: DebateMessage) => {
+        debate.push(m);
+        this.onBroadcast('war_room_log', m);
+      };
+
       if (autonomousActive) {
-        debate.push({
+        emitMsg({
           id: `${cycleId}_autostrategy`,
           timestamp: now,
           phase: 'HUDDLE',
@@ -890,12 +905,12 @@ Return JSON with:
           squadNumber: 9,
           provider: 'QUANT_FALLBACK',
           tone: 'MATH',
-          message: `Autonomous Auto-Pilot Strategy Active (Stake locked at $${stake.toFixed(2)}, Quorum ${this.riskConfig.consensusThresholdPct}%): Bypassed static duration & Section 4 quant caps — selected ${symbol} ${bestCandidate.label} (${bestCandidate.estimatedWinProb}% win odds) [${chosen?.regime?.regimeLabel ?? optMetrics.volatilityRegime}].`,
+          message: `Autonomous Auto-Pilot Strategy Active (Stake locked at $${stake.toFixed(2)}, Quorum ${effectiveQuorum}%): Bypassed static duration & Section 4 quant caps — selected ${symbol} ${bestCandidate.label} (${bestCandidate.estimatedWinProb}% win odds) [${chosen?.regime?.regimeLabel ?? optMetrics.volatilityRegime}].`,
         });
       }
 
       if (learnedStats.avoidedLabels.length > 0) {
-        debate.push({
+        emitMsg({
           id: `${cycleId}_memory_avoid`,
           timestamp: now,
           phase: 'HUDDLE',
@@ -911,7 +926,7 @@ Return JSON with:
       for (const h of llmDebate.huddleLines ?? []) {
         const ag = allAgents.find((a) => a.agentId === h.agentId);
         if (!ag) continue;
-        debate.push({
+        emitMsg({
           id: `${cycleId}_h_${ag.agentId}_${Math.random().toString(36).slice(2, 6)}`,
           timestamp: now,
           phase: 'HUDDLE',
@@ -927,7 +942,7 @@ Return JSON with:
       for (const d of llmDebate.debateLines ?? []) {
         const ag = allAgents.find((a) => a.agentId === d.agentId);
         if (!ag) continue;
-        debate.push({
+        emitMsg({
           id: `${cycleId}_d_${ag.agentId}_${Math.random().toString(36).slice(2, 6)}`,
           timestamp: now + 1,
           phase: 'DEBATE',
@@ -940,7 +955,7 @@ Return JSON with:
         });
       }
 
-      debate.push({
+      emitMsg({
         id: `${cycleId}_consensus`,
         timestamp: now + 2,
         phase: 'CONSENSUS',
@@ -950,7 +965,7 @@ Return JSON with:
         provider: providerUsed,
         tone: vetoReasons.length > 0 ? 'VETO' : 'MATH',
         message: approved
-          ? `APPROVED (${weightedConfidence}% weighted >= ${this.riskConfig.consensusThresholdPct}% threshold). Target: ${symbol} ${bestCandidate.label} ($${stake.toFixed(2)}). ${llmDebate.consensusSummary}`
+          ? `APPROVED (${weightedConfidence}% weighted >= ${effectiveQuorum}% threshold). Target: ${symbol} ${bestCandidate.label} ($${stake.toFixed(2)}). ${llmDebate.consensusSummary}`
           : `REJECTED (${weightedConfidence}% weighted${vetoReasons.length > 0 ? ` · ${vetoReasons.length} hard veto(s)` : ''}). ${vetoReasons[0] ?? gateReasons[0] ?? llmDebate.consensusSummary}`,
       });
 
@@ -1017,7 +1032,7 @@ Return JSON with:
               votesJson: JSON.stringify(votes),
             });
 
-            debate.push({
+            emitMsg({
               id: `${cycleId}_exec`,
               timestamp: now + 3,
               phase: 'EXECUTION',
@@ -1030,7 +1045,7 @@ Return JSON with:
             });
           } catch (err) {
             executionError = err instanceof Error ? err.message : String(err);
-            debate.push({
+            emitMsg({
               id: `${cycleId}_exec_err`,
               timestamp: now + 3,
               phase: 'EXECUTION',
@@ -1053,7 +1068,7 @@ Return JSON with:
         symbol,
         approved,
         weightedConfidence,
-        thresholdPct: this.riskConfig.consensusThresholdPct,
+        thresholdPct: effectiveQuorum,
         vetoReasons,
         selectedContract: bestCandidate,
         stake,

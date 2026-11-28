@@ -60,7 +60,7 @@ let routerConfig = {
   enableGemini: true,
   enableGroq: true,
   enableNvidia: true,
-  llmTimeoutMs: 9000,
+  llmTimeoutMs: 2500,
 };
 
 export function setLLMRouterConfig(cfg: Partial<typeof routerConfig>): void {
@@ -95,15 +95,18 @@ async function callGeminiJson<T>(systemInstruction: string, prompt: string): Pro
   const t0 = Date.now();
   providerStats.GEMINI.calls++;
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const callPromise = ai.models.generateContent({
+      model: 'gemini-2.5-flash',
       contents: prompt,
       config: {
         systemInstruction,
         responseMimeType: 'application/json',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('Gemini timeout')), Math.max(1500, routerConfig.llmTimeoutMs))
+    );
+    const response = await Promise.race([callPromise, timeoutPromise]);
     const text = (response.text ?? '').trim();
     if (!text) throw new Error('Empty Gemini response');
     const cleaned = text.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();

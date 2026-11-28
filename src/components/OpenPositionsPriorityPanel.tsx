@@ -170,10 +170,10 @@ export const OpenPositionsPriorityPanel: React.FC<OpenPositionsPriorityPanelProp
             {recentlySettled.length > 0 && (
               <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-slate-400">
                 <span>Recent Closed:</span>
-                {recentlySettled.map((c) => {
+                {recentlySettled.map((c, idx) => {
                   const won = c.profit >= 0;
                   return (
-                    <span key={c.contractId} className={won ? 'text-emerald-400' : 'text-rose-400'}>
+                    <span key={`${c.contractId}_${idx}`} className={won ? 'text-emerald-400' : 'text-rose-400'}>
                       #{c.contractId} {c.symbol} {won ? '+' : '-'}${Math.abs(c.profit).toFixed(2)}
                     </span>
                   );
@@ -198,7 +198,7 @@ export const OpenPositionsPriorityPanel: React.FC<OpenPositionsPriorityPanelProp
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
-                {activePositions.map((c) => {
+                {activePositions.map((c, idx) => {
                   const isProfit = c.profit >= 0;
                   const isClosing = closingContractId === c.contractId;
                   const spotDelta =
@@ -209,7 +209,7 @@ export const OpenPositionsPriorityPanel: React.FC<OpenPositionsPriorityPanelProp
                       : formatRemaining(c.dateExpiry, nowSec);
 
                   return (
-                    <tr key={c.contractId} className="hover:bg-slate-800/30">
+                    <tr key={`${c.contractId}_${idx}`} className="hover:bg-slate-800/30">
                       <td className="py-2.5 pr-3">
                         <div className="font-semibold text-slate-100">#{c.contractId}</div>
                         <div className="font-sans text-[11px] text-slate-400">

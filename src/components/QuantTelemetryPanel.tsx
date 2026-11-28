@@ -51,8 +51,11 @@ export const QuantTelemetryPanel: React.FC<QuantTelemetryPanelProps> = ({
     ...(options?.bestOptionsEV ?? []),
   ].sort((a, b) => b.expectedValuePct - a.expectedValuePct);
 
+  const getContractKey = (c: ContractEV) =>
+    `${c.contractType}_${c.barrier ?? 'nobarrier'}_${c.duration ?? ''}${c.durationUnit ?? ''}_${c.label}`;
+
   const handleManualBuy = async (contract: ContractEV) => {
-    const key = `${contract.contractType}_${contract.barrier ?? ''}`;
+    const key = getContractKey(contract);
     setExecutingKey(key);
     try {
       await onExecuteContract(contract);
@@ -280,12 +283,12 @@ export const QuantTelemetryPanel: React.FC<QuantTelemetryPanelProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
-              {combinedEV.slice(0, 6).map((c) => {
-                const key = `${c.contractType}_${c.barrier ?? ''}`;
+              {combinedEV.slice(0, 6).map((c, idx) => {
+                const rowKey = `${getContractKey(c)}_${idx}`;
                 const positive = c.expectedValuePct >= 0;
-                const isBusy = executingKey === key;
+                const isBusy = executingKey === getContractKey(c);
                 return (
-                  <tr key={key} className="hover:bg-slate-800/30">
+                  <tr key={rowKey} className="hover:bg-slate-800/30">
                     <td className="py-2.5 pr-3">
                       <div className="font-medium text-slate-100">{c.label}</div>
                       <div className="text-[11px] text-slate-400">{c.edgeSummary}</div>

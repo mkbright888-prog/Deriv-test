@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, Gavel, Play, ShieldAlert } from 'lucide-react';
 import type {
   ConsensusResult,
@@ -35,6 +35,35 @@ export const WarRoomPanel: React.FC<WarRoomPanelProps> = ({
   const [stakeFocused, setStakeFocused] = useState(false);
   const [quorumDraft, setQuorumDraft] = useState(String(riskConfig.consensusThresholdPct));
   const [quorumFocused, setQuorumFocused] = useState(false);
+  const feedContainerRef = useRef<HTMLDivElement | null>(null);
+  const [autoScroll, setAutoScroll] = useState(true);
+
+  const dedupedLogs = useMemo(() => {
+    const seen = new Set<string>();
+    const out: DebateMessage[] = [];
+    for (const msg of logs) {
+      if (!msg) continue;
+      const key = msg.id || `${msg.timestamp}_${msg.agentId}_${msg.phase}_${msg.message.slice(0, 20)}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(msg);
+      }
+    }
+    return out;
+  }, [logs]);
+
+  const handleScroll = () => {
+    if (!feedContainerRef.current) return;
+    const { scrollTop, scrollHeight, clientHeight } = feedContainerRef.current;
+    const atBottom = scrollHeight - scrollTop - clientHeight < 60;
+    setAutoScroll(atBottom);
+  };
+
+  useEffect(() => {
+    if (autoScroll && feedContainerRef.current) {
+      feedContainerRef.current.scrollTop = feedContainerRef.current.scrollHeight;
+    }
+  }, [dedupedLogs.length, autoScroll]);
 
   useEffect(() => {
     if (!stakeFocused) {
@@ -312,22 +341,48 @@ export const WarRoomPanel: React.FC<WarRoomPanelProps> = ({
       {/* Live 40-Agent Floor Transcript */}
       <section className="flex min-h-[440px] flex-1 flex-col rounded border border-slate-800/90 bg-[#0F1523]">
         <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
-          <h3 className="text-xs font-semibold text-slate-200">
-            Live Floor Debate & Post-Trade Autopsy Feed
-          </h3>
-          <span className="font-mono text-[11px] tabular-nums text-slate-400">
-            {logs.length} messages
-          </span>
+          <div className="flex items-center gap-2">
+            <h3 className="text-xs font-semibold text-slate-200">
+              Live Floor Debate & Post-Trade Autopsy Feed
+            </h3>
+            <span className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400 border border-emerald-500/20">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              Realtime
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {!autoScroll && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoScroll(true);
+                  if (feedContainerRef.current) {
+                    feedContainerRef.current.scrollTop = feedContainerRef.current.scrollHeight;
+                  }
+                }}
+                className="rounded border border-amber-500/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:bg-amber-500 hover:text-slate-950 transition-colors"
+              >
+                Jump to latest ↓
+              </button>
+            )}
+            <span className="font-mono text-[11px] tabular-nums text-slate-400">
+              {dedupedLogs.length} messages
+            </span>
+          </div>
         </div>
 
-        <div className="flex-1 space-y-2.5 overflow-y-auto p-4 max-h-[620px]">
-          {logs.length === 0 ? (
+        <div
+          ref={feedContainerRef}
+          onScroll={handleScroll}
+          className="flex-1 space-y-2.5 overflow-y-auto p-4 max-h-[620px] scroll-smooth"
+        >
+          {dedupedLogs.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-500">
               Click <strong className="text-slate-300">Scan Debate</strong> or{' '}
               <strong className="text-amber-400">Consensus & Trade</strong> to convene all 40 agents in the War Room.
             </div>
           ) : (
-            logs.map((msg) => {
+            dedupedLogs.map((msg, idx) => {
               const toneColor =
                 msg.tone === 'ROAST'
                   ? 'text-amber-300'
@@ -341,7 +396,7 @@ export const WarRoomPanel: React.FC<WarRoomPanelProps> = ({
               const timeStr = new Date(msg.timestamp).toISOString().slice(11, 19);
               return (
                 <div
-                  key={msg.id}
+                  key={msg.id ? `log_${msg.id}` : `log_${msg.timestamp}_${idx}`}
                   className="border-b border-slate-800/60 pb-2.5 last:border-b-0 last:pb-0"
                 >
                   <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">

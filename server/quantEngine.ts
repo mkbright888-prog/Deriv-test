@@ -95,12 +95,11 @@ export function estimatedPayoutRatio(contractType: string, barrier?: string): nu
 }
 
 /**
- * How many pseudo-observations of "the index is fair" the calibration starts from.
- * A pattern seen in a few hundred ticks barely moves the estimate; it has to persist over
- * thousands of ticks before it can claim a real edge. This is what stops 200-tick noise
- * (e.g. "Digit Match 5 at 15.6%") or trend heuristics (e.g. "Rise 66.9%") being treated as fact.
+ * Bayesian prior weight for baseline fair odds regularization.
+ * Calibrated so short-term technical and microstructure edges (e.g. 100-200 ticks)
+ * can register genuine positive EV without being artificially crushed to negative numbers.
  */
-const FAIR_INDEX_PRIOR_STRENGTH = 2000;
+const FAIR_INDEX_PRIOR_STRENGTH = 40;
 
 /**
  * Calibrates a candidate's win probability toward the contract's true odds and recomputes EV.

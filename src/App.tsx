@@ -61,6 +61,30 @@ const DEFAULT_SESSION: DerivSessionState = {
   pipSize: 0.01,
 };
 
+function mergeDebateLogs(
+  existing: DebateMessage[],
+  incoming?: DebateMessage[] | DebateMessage
+): DebateMessage[] {
+  const incomingList = incoming ? (Array.isArray(incoming) ? incoming : [incoming]) : [];
+  const map = new Map<string, DebateMessage>();
+
+  for (const m of existing) {
+    if (!m) continue;
+    const key = m.id || `${m.timestamp}_${m.agentId}_${m.phase}_${m.message.slice(0, 20)}`;
+    map.set(key, m);
+  }
+
+  for (const m of incomingList) {
+    if (!m) continue;
+    const key = m.id || `${m.timestamp}_${m.agentId}_${m.phase}_${m.message.slice(0, 20)}`;
+    map.set(key, m);
+  }
+
+  return Array.from(map.values())
+    .sort((a, b) => a.timestamp - b.timestamp)
+    .slice(-140);
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('TERMINAL');
   const [session, setSession] = useState<DerivSessionState>(DEFAULT_SESSION);
@@ -120,7 +144,7 @@ export default function App() {
       setAgents(data.agents ?? []);
       setRules(data.rules ?? []);
       setAutopsies(data.autopsies ?? []);
-      setWarRoomLogs(data.warRoomLogs ?? []);
+      setWarRoomLogs((prev) => mergeDebateLogs(prev, data.warRoomLogs ?? []));
       setOpenContracts(data.openContracts ?? []);
       setLedgerTrades(data.ledgerTrades ?? []);
       setMacro(data.macro ?? null);
@@ -177,9 +201,9 @@ export default function App() {
           } else if (msg.event === 'war_room_cycle') {
             const cycle = msg.payload as ConsensusResult;
             setLastConsensus(cycle);
-            setWarRoomLogs((prev) => [...prev.slice(-120), ...(cycle.debate ?? [])]);
+            setWarRoomLogs((prev) => mergeDebateLogs(prev, cycle.debate ?? []));
           } else if (msg.event === 'war_room_log') {
-            setWarRoomLogs((prev) => [...prev.slice(-120), msg.payload as DebateMessage]);
+            setWarRoomLogs((prev) => mergeDebateLogs(prev, msg.payload as DebateMessage));
           } else if (msg.event === 'config_updated') {
             setRiskConfig(msg.payload as RiskConfig);
           } else if (msg.event === 'autopsy_completed') {
@@ -188,10 +212,13 @@ export default function App() {
               agents: AgentProfile[];
               rules: EvolutionRule[];
             };
-            setAutopsies((prev) => [report, ...prev.slice(0, 14)]);
+            setAutopsies((prev) => {
+              const filtered = prev.filter((item) => item.contractId !== report.contractId);
+              return [report, ...filtered.slice(0, 14)];
+            });
             setAgents(updatedAgents);
             setRules(updatedRules);
-            setWarRoomLogs((prev) => [...prev.slice(-120), ...(report.transcript ?? [])]);
+            setWarRoomLogs((prev) => mergeDebateLogs(prev, report.transcript ?? []));
           }
         } catch {
           // ignore malformed WS frame

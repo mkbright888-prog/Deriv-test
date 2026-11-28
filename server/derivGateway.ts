@@ -560,20 +560,22 @@ export class DerivGateway extends EventEmitter {
       idx++;
     }
 
-    const targets = (maxMarkets > 0 ? ordered.slice(0, maxMarkets) : ordered).map((s) => s.symbol);
+    const effectiveLimit = maxMarkets > 0 ? maxMarkets : 12;
+    const targets = ordered.slice(0, effectiveLimit).map((s) => s.symbol);
     if (!targets.includes(this.subscribedSymbol)) {
       targets.unshift(this.subscribedSymbol);
     }
 
     const now = Date.now();
-    const desiredCount = Math.max(250, minTicks);
+    const desiredCount = Math.max(150, minTicks);
+    // Only fetch history if the buffer doesn't have enough ticks or hasn't been hydrated in 2 minutes
     const staleOrEmpty = targets.filter((sym) => {
       const buf = this.getBuffer(sym);
       const lastAt = this.lastMarketHydrateAt.get(sym) ?? 0;
-      return buf.size() < minTicks || now - lastAt > 12000;
+      return buf.size() < minTicks || now - lastAt > 120000;
     });
 
-    const batchSize = 6;
+    const batchSize = 8;
     for (let i = 0; i < staleOrEmpty.length; i += batchSize) {
       const batch = staleOrEmpty.slice(i, i + batchSize);
       await Promise.all(
@@ -587,7 +589,7 @@ export class DerivGateway extends EventEmitter {
                 end: 'latest',
                 style: 'ticks',
               },
-              6000
+              2000
             );
             const buf = this.getBuffer(sym);
             if (typeof resp.pip_size === 'number') {

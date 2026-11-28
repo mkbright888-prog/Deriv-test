@@ -28,11 +28,11 @@ export const AutopsyEvolutionView: React.FC<AutopsyEvolutionViewProps> = ({
             No settled syndicate trades dissected yet. Execute a trade via the War Room or EV Matrix—Agent 38 will dissect it immediately upon settlement.
           </div>
         ) : (
-          autopsies.map((a) => {
+          autopsies.map((a, idx) => {
             const won = a.outcome === 'WON';
             return (
               <div
-                key={`${a.contractId}_${a.createdAt}`}
+                key={`${a.contractId}_${a.createdAt}_${idx}`}
                 className="rounded border border-slate-800/90 bg-[#0F1523] p-4 space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
@@ -95,8 +95,8 @@ export const AutopsyEvolutionView: React.FC<AutopsyEvolutionViewProps> = ({
         </div>
 
         <div className="divide-y divide-slate-800/80 rounded border border-slate-800/90 bg-[#0F1523]">
-          {rules.map((r) => (
-            <div key={r.id} className="p-4 text-xs">
+          {rules.map((r, idx) => (
+            <div key={`${r.id}_${idx}`} className="p-4 text-xs">
               <div className="mb-1 flex items-center justify-between text-[11px] text-slate-400 font-mono">
                 <span>
                   Rule #{r.id} · {r.symbol} · {r.contractType}
